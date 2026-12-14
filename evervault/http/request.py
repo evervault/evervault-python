@@ -67,7 +67,7 @@ class Request(object):
                 req_params["headers"]
                 and req_params["headers"]["Content-Type"] != "application/octet-stream"
             )
-            parsed_body = self.__parse_body(resp, should_parse)
+            parsed_body = self.__parse_body(resp, error_handler, should_parse)
             error_handler(resp, parsed_body)
             resp.parsed_body = parsed_body
             return resp
@@ -114,7 +114,7 @@ class Request(object):
             **req_params,
         )
 
-    def __parse_body(self, resp, should_parse=True):
+    def __parse_body(self, resp, error_handler, should_parse=True):
         if resp.content and resp.content.strip():
             try:
                 encoding = resp.encoding or resp.apparent_encoding
