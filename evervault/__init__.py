@@ -32,12 +32,13 @@ ENCLAVE_HOST_DEFAULT = "enclave.evervault.com"
 MAX_FILE_SIZE_IN_MB_DEFAULT = 25
 DEFAULT_PCR_PROVIDER_POLL_INTERVAL = 300
 
-SUPPORTED_CURVES = ["SECP256K1", "SECP256R1"]
+SUPPORTED_CURVES = ["SECP256K1", "SECP256R1", "SECP384R1"]
 
 
 class Curves(object):
     SECP256K1 = "SECP256K1"
     SECP256R1 = "SECP256R1"
+    SECP384R1 = "SECP384R1"
 
 
 def init(
@@ -45,7 +46,7 @@ def init(
     api_key,
     decryption_domains=[],
     retry=False,
-    curve=Curves.SECP256K1,
+    curve=Curves.SECP384R1,
     debug_requests=False,
     enable_outbound_relay=False,
     request_timeout=30,

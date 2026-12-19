@@ -21,7 +21,12 @@ DEFAULT_HEADERS = {
     "Content-Type": "application/json",
 }
 
-CURVES = {"SECP256K1": ec.SECP256K1, "SECP256R1": ec.SECP256R1}
+CURVES = {
+    "SECP256K1": ec.SECP256K1,
+    "SECP256R1": ec.SECP256R1,
+    "SECP384R1": ec.SECP384R1,
+}
+FILE_VERSION_BYTES = {"SECP256K1": b"\02", "SECP256R1": b"\03", "SECP384R1": b"\04"}
 ROLES = ["role", {}]
 
 
@@ -143,10 +148,7 @@ class TestEvervault(unittest.TestCase):
         assert self.__is_evervault_file(encrypted_data)
 
         # Check that curve is set correctly
-        if curve == "SECP256K1":
-            assert encrypted_data[6:7] == b"\02"
-        else:
-            assert encrypted_data[6:7] == b"\03"
+        assert encrypted_data[6:7] == FILE_VERSION_BYTES[curve]
 
         # Re-calculate the crc32 and ensure it matches
         crc32 = binascii.crc32(encrypted_data[:-4])
@@ -163,10 +165,7 @@ class TestEvervault(unittest.TestCase):
         assert self.__is_evervault_file(encrypted_data)
 
         # Check that curve is set correctly
-        if curve == "SECP256K1":
-            assert encrypted_data[6:7] == b"\02"
-        else:
-            assert encrypted_data[6:7] == b"\03"
+        assert encrypted_data[6:7] == FILE_VERSION_BYTES[curve]
 
     @parameterized.expand(CURVES.keys())
     @requests_mock.Mocker()
@@ -202,10 +201,7 @@ class TestEvervault(unittest.TestCase):
         assert self.__is_evervault_file(encrypted_data)
 
         # Check that curve is set correctly
-        if curve == "SECP256K1":
-            assert encrypted_data[6:7] == b"\02"
-        else:
-            assert encrypted_data[6:7] == b"\03"
+        assert encrypted_data[6:7] == FILE_VERSION_BYTES[curve]
 
     @parameterized.expand(CURVES)
     @requests_mock.Mocker()
@@ -489,6 +485,7 @@ class TestEvervault(unittest.TestCase):
             json={
                 "ecdhKey": self.public_key.decode("utf8"),
                 "ecdhP256Key": self.public_key.decode("utf8"),
+                "ecdhP384Key": self.public_key.decode("utf8"),
             },
         )
 

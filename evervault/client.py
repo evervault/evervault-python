@@ -23,7 +23,7 @@ class Client(object):
         relay_url="https://relay.evervault.com:443",
         ca_host="https://ca.evervault.com",
         retry=False,
-        curve="SECP256K1",
+        curve="SECP384R1",
         max_file_size_in_mb=25,
     ):
         self.app_uuid = app_uuid
