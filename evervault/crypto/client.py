@@ -33,7 +33,10 @@ class Client(object):
         self.decoded_team_cage_key = None
         self.compressed_public_key = None
         self.uncompressed_public_key = None
+        # The KDF output, and the raw ECDH secret. Both come from the same ephemeral key. A secp256k1 value
+        # without metadata uses the raw secret; every other value uses the KDF output.
         self.shared_key: bytes | None = None
+        self.raw_shared_key: bytes | None = None
         self.start_time = int(time.time())
         self.api_key = api_key
         self.ev_version = VERSION[self.curve]
@@ -47,7 +50,7 @@ class Client(object):
         if role and len(role) > 20:
             raise EvervaultError("Provided Data Role slug is invalid")
         self.__fetch_cage_key(fetch)
-        self.shared_key = self.__derive_shared_key(role is not None)
+        self.__derive_shared_key()
 
         if self.shared_key is None or not isinstance(self.shared_key, bytes):
             raise EvervaultError("Retrieved key is invalid")
@@ -122,8 +125,8 @@ class Client(object):
         header_type = map_header_type(data)
         coerced_data = self.__coerce_type(data)
         iv = token_bytes(12)
-        aesgcm = AESGCM(self.shared_key)
         has_role = role is not None
+        aesgcm = AESGCM(self.__aes_key(with_metadata=has_role))
 
         if has_role:
             metadata = self.__generate_metadata(role)
@@ -192,7 +195,7 @@ class Client(object):
             )
 
         iv = token_bytes(12)
-        aesgcm = AESGCM(self.shared_key)
+        aesgcm = AESGCM(self.__aes_key(with_metadata=False))
 
         encrypted_bytes = None
         encrypted_metadata = None
@@ -269,20 +272,25 @@ class Client(object):
                 CURVES[self.curve](), self.decoded_team_cage_key
             )
 
-    def __derive_shared_key(self, has_role=False):
+    def __aes_key(self, with_metadata):
+        # The backend skips the KDF only for secp256k1 values without metadata (RFVC).
+        if self.curve == SECP256K1 and not with_metadata:
+            return self.raw_shared_key
+        return self.shared_key
+
+    def __derive_shared_key(self):
         if self.team_ecdh_key is None:
             raise EvervaultError("Team ECDH key not set in client")
         elif self.shared_key is None:
-            return self.__generate_shared_key(has_role)
+            self.__generate_shared_key()
         else:
             now = int(time.time())
             time_diff = now - self.start_time
             if time_diff > KEY_INTERVAL:
                 self.start_time = now
-                return self.__generate_shared_key(has_role)
-            return self.shared_key
+                self.__generate_shared_key()
 
-    def __generate_shared_key(self, has_role) -> bytes:
+    def __generate_shared_key(self):
         generated_key = ec.generate_private_key(CURVES[self.curve]())
         public_key = generated_key.public_key()
         self.compressed_public_key = public_key.public_bytes(
@@ -292,9 +300,7 @@ class Client(object):
             Encoding.X962, PublicFormat.UncompressedPoint
         )
         shared_key = generated_key.exchange(ec.ECDH(), self.team_ecdh_key)
-
-        if self.curve == SECP256K1 and not has_role:
-            return shared_key
+        self.raw_shared_key = shared_key
 
         if self.curve == SECP256R1:
             public_key = P256PublicKey(self.uncompressed_public_key.hex()).encode()
@@ -305,4 +311,4 @@ class Client(object):
         hash_input = shared_key + b"\x00\x00\x00\x01" + public_key
         digest = hashes.Hash(hashes.SHA256())
         digest.update(hash_input)
-        return digest.finalize()
+        self.shared_key = digest.finalize()
