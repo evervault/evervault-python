@@ -14,19 +14,45 @@ import base64
 import time
 import binascii
 import struct
-from .version import VERSION, VERSION_WITH_METADATA
+from .version import (
+    VERSION,
+    VERSION_WITH_METADATA,
+    AAD_VERSION_NUMBERS,
+    FILE_VERSION_NUMBERS,
+)
 from .curves.p256 import P256PublicKey
+from .curves.p384 import P384PublicKey
 
 BS = 32
 KEY_INTERVAL = 15
 
 SECP256R1 = "SECP256R1"
 SECP256K1 = "SECP256K1"
-CURVES = {"SECP256K1": ec.SECP256K1, "SECP256R1": ec.SECP256R1}
+SECP384R1 = "SECP384R1"
+DEFAULT_CURVE = SECP384R1
+CURVES = {
+    "SECP256K1": ec.SECP256K1,
+    "SECP256R1": ec.SECP256R1,
+    "SECP384R1": ec.SECP384R1,
+}
+# The field of the keys response that holds the app's compressed public key for each curve.
+KEY_FIELDS = {
+    "SECP256K1": "ecdhKey",
+    "SECP256R1": "ecdhP256Key",
+    "SECP384R1": "ecdhP384Key",
+}
+# Encodes a public key as a SubjectPublicKeyInfo with explicit curve parameters, for the KDF.
+KEY_ENCODERS = {
+    "SECP256K1": KoblitzPublicKey,
+    "SECP256R1": P256PublicKey,
+    "SECP384R1": P384PublicKey,
+}
 
 
 class Client(object):
-    def __init__(self, api_key=None, curve="SECP256K1", max_file_size_in_mb=25):
+    def __init__(self, api_key=None, curve=DEFAULT_CURVE, max_file_size_in_mb=25):
+        if curve not in CURVES:
+            raise EvervaultError(f"The {curve} curve is not supported.")
         self.curve = curve
         self.public_key = None
         self.team_ecdh_key = None
@@ -36,7 +62,8 @@ class Client(object):
         self.shared_key: bytes | None = None
         self.start_time = int(time.time())
         self.api_key = api_key
-        self.ev_version = VERSION[self.curve]
+        # P-384 has no version without metadata: it always encrypts with metadata.
+        self.ev_version = VERSION.get(self.curve)
         self.ev_version_with_metadata = VERSION_WITH_METADATA[self.curve]
         self.max_file_size_in_mb = max_file_size_in_mb
         self.max_file_size_in_bytes = max_file_size_in_mb * 1024 * 1024
@@ -108,7 +135,7 @@ class Client(object):
         elif datatype == "boolean":
             datatype_number = 2
 
-        version_prefix = 0x00 if self.curve == SECP256K1 else 0x01
+        version_prefix = AAD_VERSION_NUMBERS[self.curve]
 
         aad = bytearray()
         aad.append(version_prefix | (datatype_number << 4))
@@ -124,8 +151,9 @@ class Client(object):
         iv = token_bytes(12)
         aesgcm = AESGCM(self.shared_key)
         has_role = role is not None
+        with_metadata = has_role or self.curve == SECP384R1
 
-        if has_role:
+        if with_metadata:
             metadata = self.__generate_metadata(role)
             metadata_offset = struct.pack(
                 "<H", len(metadata)
@@ -135,7 +163,7 @@ class Client(object):
             payload = bytes(coerced_data, "utf8")
 
         encrypted_bytes = b""
-        if self.curve == SECP256K1 and not has_role:
+        if self.curve == SECP256K1 and not with_metadata:
             encrypted_bytes = aesgcm.encrypt(iv, payload, None)
         else:
             aad = (
@@ -144,7 +172,7 @@ class Client(object):
                     self.compressed_public_key,
                     self.decoded_team_cage_key,
                 )
-                if has_role
+                if with_metadata
                 else self.decoded_team_cage_key
             )
             encrypted_bytes = aesgcm.encrypt(iv, payload, aad)
@@ -154,7 +182,7 @@ class Client(object):
             base64.b64encode(iv).decode("utf"),
             base64.b64encode(self.compressed_public_key).decode("utf"),
             base64.b64encode(encrypted_bytes).decode("utf"),
-            has_role,
+            with_metadata,
         )
 
     def __generate_metadata(self, role):
@@ -219,18 +247,21 @@ class Client(object):
         else:
             return data
 
-    def __format(self, header, iv, public_key, encrypted_payload, has_role=False):
+    def __format(self, header, iv, public_key, encrypted_payload, with_metadata=False):
         prefix = f":{header}" if header != "string" else ""
-        version = self.ev_version_with_metadata if has_role else self.ev_version
+        version = self.ev_version_with_metadata if with_metadata else self.ev_version
         return f"ev:{version}{prefix}:{self.__base_64_remove_padding(iv)}:{self.__base_64_remove_padding(public_key)}:{self.__base_64_remove_padding(encrypted_payload)}:$"
 
     def __format_file(self, iv, public_key, encrypted_metadata, encrypted_bytes):
         encrypted_file_identifier = bytes(b"\x25\x45\x56\x45\x4e\x43")
         flags = bytes(b"\00")
-        version_number = bytes(b"\02") if self.curve == SECP256K1 else bytes(b"\03")
+        version_number = bytes([FILE_VERSION_NUMBERS[self.curve]])
         metadata_offset = bytes(b"")
         encrypted_metadata = bytes(b"")
-        offset_to_data = bytes([55, 00])
+        # identifier + version + this offset + ephemeral key + IV + flags: 55 for the 256-bit curves
+        offset_to_data = (
+            len(encrypted_file_identifier) + 1 + 2 + len(public_key) + len(iv) + 1
+        ).to_bytes(2, byteorder="little")
 
         file_bytes = (
             encrypted_file_identifier
@@ -263,7 +294,13 @@ class Client(object):
     def __fetch_cage_key(self, fetch):
         if self.team_ecdh_key is None:
             resp = fetch.get("cages/key")
-            key_name = "ecdhKey" if self.curve == "SECP256K1" else "ecdhP256Key"
+            key_name = KEY_FIELDS[self.curve]
+            # Do not fall back to another curve: the caller chose this one.
+            if not resp.get(key_name):
+                raise EvervaultError(
+                    f"The app's keys do not include a {self.curve} key. "
+                    "To encrypt with another curve, set the `curve` option."
+                )
             self.decoded_team_cage_key = base64.b64decode(resp[key_name])
             self.team_ecdh_key = EllipticCurvePublicKey.from_encoded_point(
                 CURVES[self.curve](), self.decoded_team_cage_key
@@ -296,12 +333,12 @@ class Client(object):
         if self.curve == SECP256K1 and not has_role:
             return shared_key
 
-        if self.curve == SECP256R1:
-            public_key = P256PublicKey(self.uncompressed_public_key.hex()).encode()
-        else:
-            public_key = KoblitzPublicKey(self.uncompressed_public_key.hex()).encode()
+        public_key = KEY_ENCODERS[self.curve](
+            self.uncompressed_public_key.hex()
+        ).encode()
 
         # Perform KDF
+        # TODO(P-384): confirm the KDF hash for P-384 with the backend. This uses SHA-256 for every curve.
         hash_input = shared_key + b"\x00\x00\x00\x01" + public_key
         digest = hashes.Hash(hashes.SHA256())
         digest.update(hash_input)

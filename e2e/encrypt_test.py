@@ -3,7 +3,7 @@ from .e2e_test_case import EndToEndTestCase
 from parameterized import parameterized
 import re
 
-CURVES = ["SECP256K1", "SECP256R1"]
+CURVES = ["SECP256K1", "SECP256R1", "SECP384R1"]
 ROLES_AND_SUCCESSES = [
     {"role": "permit-all", "decryption_should_succeed": True},
     {"role": "forbid-all", "decryption_should_succeed": False},
